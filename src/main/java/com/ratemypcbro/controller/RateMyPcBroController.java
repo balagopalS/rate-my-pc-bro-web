@@ -1,5 +1,7 @@
 package com.ratemypcbro.controller;
 
+import com.ratemypcbro.dto.ChatRequest;
+import com.ratemypcbro.dto.ChatResponse;
 import com.ratemypcbro.dto.GeneralVerdict;
 import com.ratemypcbro.dto.PcSpecs;
 import com.ratemypcbro.dto.SoftwareVerdict;
@@ -8,6 +10,7 @@ import com.ratemypcbro.service.AiOrchestrator;
 import com.ratemypcbro.service.AiProvider;
 import com.ratemypcbro.service.PcSpecService;
 import com.ratemypcbro.service.WebScraper;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -51,6 +54,22 @@ public class RateMyPcBroController {
         PcSpecs specs = pcSpecService.getLocalPcSpecs();
         SoftwareVerdict result = aiOrchestrator.getSoftwareRunScore(specs, type, name, notes);
         return ResponseEntity.ok(result);
+    }
+
+    @PostMapping("/chat")
+    public ResponseEntity<ChatResponse> chat(@Valid @RequestBody ChatRequest request) {
+        PcSpecs specs = pcSpecService.getLocalPcSpecs();
+        ChatResponse response = aiOrchestrator.chat(request.sessionId(), specs, request.message());
+        return ResponseEntity.ok(response);
+    }
+
+    @DeleteMapping("/chat/{sessionId}")
+    public ResponseEntity<Map<String, String>> clearChatSession(@PathVariable String sessionId) {
+        aiOrchestrator.clearChatSession(sessionId);
+        return ResponseEntity.ok(Map.of(
+                "status", "cleared",
+                "sessionId", sessionId
+        ));
     }
 
     @PostMapping("/config/provider")

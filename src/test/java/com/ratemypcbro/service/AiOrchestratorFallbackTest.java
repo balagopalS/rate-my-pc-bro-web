@@ -1,5 +1,6 @@
 package com.ratemypcbro.service;
 
+import com.ratemypcbro.dto.ChatResponse;
 import com.ratemypcbro.dto.GeneralVerdict;
 import com.ratemypcbro.dto.PcSpecs;
 import com.ratemypcbro.dto.SoftwareVerdict;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.ai.chat.memory.ChatMemory;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -28,12 +30,15 @@ class AiOrchestratorFallbackTest {
     @Mock
     private AgentToolService agentToolService;
 
+    @Mock
+    private ChatMemory chatMemory;
+
     private AiOrchestrator aiOrchestrator;
     private PcSpecs dummySpecs;
 
     @BeforeEach
     void setUp() {
-        aiOrchestrator = new AiOrchestrator(localProvider, proxyProvider, agentToolService);
+        aiOrchestrator = new AiOrchestrator(localProvider, proxyProvider, agentToolService, chatMemory);
         dummySpecs = PcSpecs.builder().processor("Intel i7").graphicsCard("RTX 3070").build();
     }
 
@@ -67,5 +72,20 @@ class AiOrchestratorFallbackTest {
         assertEquals("N/A", verdict.getScore(), "Fallback score should be N/A");
         assertEquals("Unable to generate a verdict right now.", verdict.getVerdict());
         assertFalse(verdict.getVerdict().contains("500"));
+    }
+
+    @Test
+    @DisplayName("Verify AiOrchestrator generates sessionId for new chat and falls back on error")
+    void testChatSessionGenerationAndFallback() {
+        when(localProvider.chat(anyString(), any(), anyString()))
+                .thenThrow(new RuntimeException("Simulated chat failure"));
+
+        aiOrchestrator.setProviderType(AiProvider.Type.LOCAL);
+        ChatResponse response = aiOrchestrator.chat(null, dummySpecs, "Can I upgrade my RAM?");
+
+        assertNotNull(response);
+        assertNotNull(response.sessionId());
+        assertFalse(response.sessionId().isBlank());
+        assertEquals("Unable to process chat right now. Please try again later.", response.reply());
     }
 }

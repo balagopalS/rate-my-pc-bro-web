@@ -1,5 +1,6 @@
 package com.ratemypcbro.service;
 
+import com.ratemypcbro.dto.ChatResponse;
 import com.ratemypcbro.dto.GeneralVerdict;
 import com.ratemypcbro.dto.PcSpecs;
 import com.ratemypcbro.dto.SoftwareVerdict;
@@ -11,6 +12,8 @@ import com.ratemypcbro.service.tools.WebSearchFallbackTools;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
+import org.springframework.ai.chat.memory.ChatMemory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +28,7 @@ import java.util.Map;
 public abstract class AbstractChatClientAiProvider implements AiProvider {
 
     private final ChatClient chatClient;
+    private final ChatMemory chatMemory;
     private final InstructionService instructionService;
     private final GeneralHardwareTools generalHardwareTools;
     private final SoftwareAnalysisTools softwareAnalysisTools;
@@ -87,6 +91,48 @@ public abstract class AbstractChatClientAiProvider implements AiProvider {
                 verdict != null ? verdict.getScore() : "null",
                 verdict != null ? verdict.getVerdict() : "null");
         return verdict;
+    }
+
+    @Override
+    public ChatResponse chat(String sessionId, PcSpecs specs, String userMessage) {
+        List<ToolCallTrace> traces = new ArrayList<>();
+        String systemPrompt = buildChatSystemPrompt(specs);
+
+        log.info("[{}] Sending multi-turn chat message for session [{}]...", providerLabel, sessionId);
+
+        String reply = chatClient.prompt()
+                .system(systemPrompt)
+                .user(userMessage)
+                .advisors(MessageChatMemoryAdvisor.builder(chatMemory).build())
+                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, sessionId))
+                .tools(generalHardwareTools, softwareAnalysisTools, webSearchFallbackTools)
+                .toolContext(Map.of(ToolTraceSupport.TRACE_CONTEXT_KEY, traces))
+                .call()
+                .content();
+
+        return new ChatResponse(sessionId, reply, traces.isEmpty() ? null : List.copyOf(traces));
+    }
+
+    private String buildChatSystemPrompt(PcSpecs specs) {
+        return """
+                You are 'Rate My PC Bro', a knowledgeable and friendly PC hardware & gaming performance assistant.
+                Use the user's detected PC hardware below as ground truth when answering follow-up questions,
+                and invoke your search tools whenever you need live benchmarks, thermals, upgrade limits, or software requirements.
+                Detected PC Specs:
+                - OS: %s
+                - Model: %s
+                - CPU: %s (%s)
+                - GPU: %s (VRAM: %s)
+                - RAM: %s (%s)
+                - Storage: %s
+                - Motherboard: %s
+                - Power: %s
+                - Displays: %s
+                """.formatted(
+                specs.getOs(), specs.getComputerModel(), specs.getProcessor(), specs.getCpuDetails(),
+                specs.getGraphicsCard(), specs.getVram(), specs.getTotalMemory(), specs.getRamDetails(),
+                specs.getStorage(), specs.getMotherboard(), specs.getPowerSource(), specs.getDisplays()
+        );
     }
 
     @Override

@@ -22,9 +22,9 @@ Technical phase roadmap for the Rate My PC Bro engine.
 
 ---
 
-## Phase 4 — Interactive Flow & Session Context (Planned)
-- [ ] **Interactive Conversational Endpoint**: Implement multi-turn conversational API supporting follow-up hardware and performance queries.
-- [ ] **Chat Memory Advisor Integration**: Integrate Spring AI `MessageChatMemoryAdvisor` with session ID partitioning.
+## Phase 4 — Interactive Flow & Session Context (Completed)
+- [x] **Interactive Conversational Endpoint**: Implement multi-turn conversational API (`POST /ratemypcbro/chat` & `DELETE /ratemypcbro/chat/{sessionId}`) supporting follow-up hardware and performance queries.
+- [x] **Chat Memory Advisor Integration**: Integrate Spring AI `MessageChatMemoryAdvisor` with `MessageWindowChatMemory` and session ID partitioning.
 
 ---
 

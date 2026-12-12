@@ -1,5 +1,6 @@
 package com.ratemypcbro.service;
 
+import com.ratemypcbro.dto.ChatResponse;
 import com.ratemypcbro.dto.GeneralVerdict;
 import com.ratemypcbro.dto.PcSpecs;
 import com.ratemypcbro.dto.SoftwareVerdict;
@@ -13,6 +14,8 @@ public interface AiProvider {
         return getSoftwareRunScore(specs, type, name, null, groundingContext);
     }
     SoftwareVerdict getSoftwareRunScore(PcSpecs specs, String type, String name, String notes, String groundingContext);
+
+    ChatResponse chat(String sessionId, PcSpecs specs, String userMessage);
 
     String testAi();
     

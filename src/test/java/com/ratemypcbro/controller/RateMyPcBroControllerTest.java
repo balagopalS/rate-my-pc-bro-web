@@ -1,5 +1,6 @@
 package com.ratemypcbro.controller;
 
+import com.ratemypcbro.dto.ChatResponse;
 import com.ratemypcbro.dto.GeneralVerdict;
 import com.ratemypcbro.dto.PcSpecs;
 import com.ratemypcbro.dto.SoftwareVerdict;
@@ -102,6 +103,36 @@ class RateMyPcBroControllerTest {
                 .andExpect(jsonPath("$.status").value("AI is reachable"))
                 .andExpect(jsonPath("$.response").value("?"))
                 .andExpect(jsonPath("$.active_provider").value("PROXY"));
+    }
+
+    @Test
+    void shouldHandleChatRequestAndReturnSessionId() throws Exception {
+        when(pcSpecService.getLocalPcSpecs()).thenReturn(PcSpecs.builder().build());
+        when(aiOrchestrator.chat(any(), any(), anyString()))
+                .thenReturn(new ChatResponse("sess-123", "Your RTX 3070 handles 1440p nicely.", null));
+
+        mockMvc.perform(post("/ratemypcbro/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"How is 1440p gaming?\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sessionId").value("sess-123"))
+                .andExpect(jsonPath("$.reply").value("Your RTX 3070 handles 1440p nicely."));
+    }
+
+    @Test
+    void shouldRejectBlankChatMessage() throws Exception {
+        mockMvc.perform(post("/ratemypcbro/chat")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"message\":\"   \"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void shouldClearChatSession() throws Exception {
+        mockMvc.perform(delete("/ratemypcbro/chat/sess-123"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("cleared"))
+                .andExpect(jsonPath("$.sessionId").value("sess-123"));
     }
 
     @Test
