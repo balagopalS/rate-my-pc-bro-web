@@ -1,10 +1,10 @@
 # Rate My PC Bro API
 
-Stateless, AI-powered hardware analysis and performance prediction engine built with Java 21, Spring Boot 3.5, and Spring AI.
+AI-powered hardware analysis, performance prediction, and multi-turn conversational assistant built with Java 21, Spring Boot 3.5, and Spring AI 1.1.8.
 
 ## Overview
 
-Rate My PC Bro inspects host system specifications using OSHI (Operating System and Hardware Information) and generates hardware appraisals and software performance verdicts using Large Language Models (LLMs). The service operates statelessly and features agentic tools for live web lookup (via Tavily AI Search) and hardware baseline benchmarks.
+Rate My PC Bro inspects host system specifications using OSHI (Operating System and Hardware Information) and generates structured hardware appraisals, software performance verdicts, and multi-turn follow-up chat responses using Large Language Models (LLMs). It features scoped Spring AI `@Tool` suites for live web lookup (via Tavily AI Search & Jsoup), cached hardware baselines, and `ToolContext`-based execution tracing.
 
 ---
 
@@ -14,6 +14,7 @@ Rate My PC Bro inspects host system specifications using OSHI (Operating System 
 flowchart TD
     Client(["HTTP Client / API Consumer"]) -->|GET /ratemypcbro| Controller["RateMyPcBroController"]
     Client -->|GET /ratemypcbro/software| Controller
+    Client -->|POST /ratemypcbro/chat| Controller
 
     subgraph Hardware Discovery Layer
         Controller -->|Fetch Host Specs| PcSpecService["PcSpecService (OSHI Core)"]
@@ -22,28 +23,25 @@ flowchart TD
 
     subgraph AI Orchestration & Tool Execution
         Controller -->|Pass Specs & User Intent| AiOrchestrator["AiOrchestrator"]
+        AiOrchestrator -->|Pre-Grounding Cache| AgentToolService["AgentToolService (Hardware Baselines)"]
         AiOrchestrator -->|Check Active Engine| Config{"Provider Mode"}
         
         Config -->|LOCAL| OllamaProvider["OllamaAiProvider (Local LLM)"]
         Config -->|PROXY| ProxyProvider["ProxyAiProvider (OpenRouter API)"]
 
-        OllamaProvider -->|Function Calling| AgentToolService["AgentToolService"]
-        ProxyProvider -->|Function Calling| AgentToolService
+        OllamaProvider --> BaseProvider["AbstractChatClientAiProvider"]
+        ProxyProvider --> BaseProvider
 
-        subgraph Tool Suite
-            AgentToolService -->|Web Search Query| WebScraper["WebScraper (Tavily AI Search)"]
-            AgentToolService -->|Benchmark Lookup| HardwareBaselines["Hardware Baselines Cache"]
-        end
-
-        AgentToolService -->|Record Tool Call| ToolCallContext["ToolCallContext (ThreadLocal)"]
+        BaseProvider -->|Multi-Turn Memory| ChatMemory["MessageChatMemoryAdvisor (ChatMemory)"]
+        BaseProvider -->|Scoped @Tool Calling| ToolSuites["GeneralHardwareTools / SoftwareAnalysisTools / WebSearchFallbackTools"]
+        ToolSuites -->|Tracked Search| ToolTraceSupport["ToolTraceSupport (ToolContext)"]
+        ToolTraceSupport -->|Web Search Query| WebScraper["WebScraper (Tavily AI Search)"]
     end
 
     subgraph Structured Output & Response
-        OllamaProvider -->|Structured Output Mapping| DTOBuilder["Spring AI BeanOutputConverter"]
-        ProxyProvider -->|Structured Output Mapping| DTOBuilder
-        
-        DTOBuilder -->|GeneralVerdict / SoftwareVerdict| VerdictResult["Verdict DTO"]
-        ToolCallContext -->|Attach Tool Call Traces| VerdictResult
+        BaseProvider -->|Structured Output Mapping| DTOBuilder["Spring AI .entity(...)"]
+        DTOBuilder -->|GeneralVerdict / SoftwareVerdict / ChatResponse| VerdictResult["Response DTO"]
+        ToolTraceSupport -->|Attach Tool Call Traces| VerdictResult
         VerdictResult -->|JSON Response| Client
     end
 ```
@@ -52,11 +50,11 @@ flowchart TD
 
 ## Key Architectural Principles
 
-1. **Stateless Operation**: No database dependencies. Hardware specs are captured per request, processed via AI inference, and returned as transient DTOs.
-2. **Automated Hardware Discovery**: Uses OSHI to inspect CPU topology, GPU, memory configuration, displays, motherboard, storage, and power sources.
-3. **Agentic RAG & Function Calling**: Integrates Spring AI tool calling with Tavily AI web search to retrieve real-time benchmarks and software requirements.
-4. **Decoupled Dual Provider**: Runtime toggling between local inference (`LOCAL` via Ollama) and external proxy inference (`PROXY` via OpenRouter API).
-5. **Thread-Safe Tool Call Tracing**: Uses `ThreadLocal` context management to track executed tool names, input queries, execution latency, and result snippets attached to each verdict.
+1. **Zero-DB Operation**: Hardware specs are captured per request via OSHI, and multi-turn chat sessions use in-memory `MessageWindowChatMemory` partitioned by `sessionId`.
+2. **Automated Hardware Discovery**: Uses OSHI to inspect CPU topology, GPU, VRAM, memory configuration, displays, motherboard, storage, and power sources.
+3. **Hybrid RAG & Scoped `@Tool` Calling**: Combines parallel `CompletableFuture` pre-grounding (`AgentToolService`) with domain-scoped Spring AI `@Tool` suites (`GeneralHardwareTools`, `SoftwareAnalysisTools`, `WebSearchFallbackTools`).
+4. **Decoupled Dual Provider**: Runtime toggling (`AtomicReference`) between local inference (`LOCAL` via Ollama) and external proxy inference (`PROXY` via OpenRouter API), sharing one `AbstractChatClientAiProvider`.
+5. **Thread-Safe `ToolContext` Tracing**: Passes a per-request trace list through Spring AI `ToolContext` (hidden from the LLM) to record executed tool names, queries, latency, and snippet previews without `ThreadLocal` state.
 
 ---
 
@@ -64,7 +62,7 @@ flowchart TD
 
 - **Language**: Java 21 (LTS)
 - **Framework**: Spring Boot 3.5.13
-- **AI Framework**: Spring AI (1.0.0-M5)
+- **AI Framework**: Spring AI 1.1.8
 - **Hardware Inspection**: OSHI (Operating System and Hardware Information)
 - **Web Retrieval**: Tavily AI Search API & Jsoup
 - **API Documentation**: SpringDoc OpenAPI (Swagger UI)
@@ -117,6 +115,18 @@ Predicts performance for a specific application or game on the current hardware 
   - `name` (required): Application name (e.g., `Cyberpunk 2077`, `Blender`).
   - `notes` (optional): Additional user context (e.g., `1440p High settings`).
 - **Response**: `SoftwareVerdict` JSON
+
+### Multi-Turn Chat
+
+#### 1. Send Chat Message
+Starts a new conversation (when `sessionId` is omitted) or continues an existing session using `MessageChatMemoryAdvisor`, with detected `PcSpecs` and live `@Tool` calling.
+- **Endpoint**: `POST /ratemypcbro/chat`
+- **Body**: `{ "sessionId": "<optional-uuid>", "message": "Can my PC run Forza Horizon 6 at 1440p?" }`
+- **Response**: `ChatResponse` JSON (`sessionId`, `reply`, `toolCallTrace`)
+
+#### 2. Clear Chat Session
+Clears conversation history for a given session ID.
+- **Endpoint**: `DELETE /ratemypcbro/chat/{sessionId}`
 
 ### Configuration & Cache Management
 
