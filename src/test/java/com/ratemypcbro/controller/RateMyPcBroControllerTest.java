@@ -41,6 +41,12 @@ class RateMyPcBroControllerTest {
     @MockitoBean
     private com.ratemypcbro.service.AgentToolService agentToolService;
 
+    @MockitoBean
+    private com.ratemypcbro.service.LiveProgressService liveProgressService;
+
+    @MockitoBean
+    private com.ratemypcbro.service.GameArtworkService gameArtworkService;
+
     @Test
     void shouldReturnGeneralVerdict() throws Exception {
         GeneralVerdict mockVerdict = GeneralVerdict.builder()

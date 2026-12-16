@@ -3,6 +3,7 @@ package com.ratemypcbro.service.tools;
 import com.ratemypcbro.dto.SearchRequest;
 import com.ratemypcbro.dto.SearchResponse;
 import com.ratemypcbro.dto.ToolCallTrace;
+import com.ratemypcbro.service.LiveProgressService;
 import com.ratemypcbro.service.WebScraper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,7 @@ class ToolTraceSupportTest {
 
     @BeforeEach
     void setUp() {
-        traceSupport = new ToolTraceSupport(webScraper);
+        traceSupport = new ToolTraceSupport(webScraper, new LiveProgressService());
         generalHardwareTools = new GeneralHardwareTools(traceSupport);
     }
 

@@ -1,5 +1,6 @@
 package com.ratemypcbro.controller;
 
+import com.ratemypcbro.context.LiveProgressContext;
 import com.ratemypcbro.dto.ChatRequest;
 import com.ratemypcbro.dto.ChatResponse;
 import com.ratemypcbro.dto.GeneralVerdict;
@@ -8,6 +9,8 @@ import com.ratemypcbro.dto.SoftwareVerdict;
 import com.ratemypcbro.service.AgentToolService;
 import com.ratemypcbro.service.AiOrchestrator;
 import com.ratemypcbro.service.AiProvider;
+import com.ratemypcbro.service.GameArtworkService;
+import com.ratemypcbro.service.LiveProgressService;
 import com.ratemypcbro.service.PcSpecService;
 import com.ratemypcbro.service.WebScraper;
 import jakarta.validation.Valid;
@@ -30,13 +33,29 @@ public class RateMyPcBroController {
     private final AiOrchestrator aiOrchestrator;
     private final WebScraper webScraper;
     private final AgentToolService agentToolService;
+    private final LiveProgressService liveProgressService;
+    private final GameArtworkService gameArtworkService;
+
+    @GetMapping("/specs")
+    public ResponseEntity<PcSpecs> getLocalSpecs() {
+        return ResponseEntity.ok(pcSpecService.getLocalPcSpecs());
+    }
 
     @GetMapping
     //this returns a general verdict for the local pc
-    public ResponseEntity<GeneralVerdict> getGeneralVerdict() {
-        PcSpecs specs = pcSpecService.getLocalPcSpecs();
-        GeneralVerdict result = aiOrchestrator.getGeneralVerdict(specs);
-        return ResponseEntity.ok(result);
+    public ResponseEntity<GeneralVerdict> getGeneralVerdict(
+            @RequestParam(required = false) String requestId) {
+        liveProgressService.start(requestId, "🔍 Inspecting PC hardware via OSHI...");
+        LiveProgressContext.setRequestId(requestId);
+        try {
+            PcSpecs specs = pcSpecService.getLocalPcSpecs();
+            liveProgressService.addStep(requestId, "🌐 Fetching hardware baseline & invoking AI verdict...");
+            GeneralVerdict result = aiOrchestrator.getGeneralVerdict(specs);
+            return ResponseEntity.ok(result);
+        } finally {
+            LiveProgressContext.clear();
+            liveProgressService.clear(requestId);
+        }
     }
 
     @GetMapping("/software")
@@ -45,22 +64,49 @@ public class RateMyPcBroController {
             @RequestParam String type,
             @RequestParam String name,
             @RequestParam(required = false) String notes,
-            @RequestParam(required = false, name = "caller_id") String callerId) {
+            @RequestParam(required = false, name = "caller_id") String callerId,
+            @RequestParam(required = false) String requestId) {
         String clientIdentity = (callerId != null && !callerId.isBlank()) ? callerId.trim() : "DEFAULT_CLIENT";
         log.info(
             "📱 [Software Verdict Request] App: '{}', Type: '{}', CallerID: '{}', Notes: '{}'",
             name, type, clientIdentity, notes != null ? notes : "None"
         );
-        PcSpecs specs = pcSpecService.getLocalPcSpecs();
-        SoftwareVerdict result = aiOrchestrator.getSoftwareRunScore(specs, type, name, notes);
-        return ResponseEntity.ok(result);
+        liveProgressService.start(requestId, "🔍 Inspecting PC hardware via OSHI...");
+        LiveProgressContext.setRequestId(requestId);
+        try {
+            PcSpecs specs = pcSpecService.getLocalPcSpecs();
+            liveProgressService.addStep(requestId, "🌐 Grounding specs for " + name + " & invoking AI...");
+            SoftwareVerdict result = aiOrchestrator.getSoftwareRunScore(specs, type, name, notes);
+            if (result != null && (result.getCoverImageUrl() == null || result.getCoverImageUrl().isBlank())) {
+                result.setCoverImageUrl(gameArtworkService.findCoverImageUrl(name, type));
+            }
+            return ResponseEntity.ok(result);
+        } finally {
+            LiveProgressContext.clear();
+            liveProgressService.clear(requestId);
+        }
     }
 
     @PostMapping("/chat")
-    public ResponseEntity<ChatResponse> chat(@Valid @RequestBody ChatRequest request) {
-        PcSpecs specs = pcSpecService.getLocalPcSpecs();
-        ChatResponse response = aiOrchestrator.chat(request.sessionId(), specs, request.message());
-        return ResponseEntity.ok(response);
+    public ResponseEntity<ChatResponse> chat(
+            @Valid @RequestBody ChatRequest request,
+            @RequestParam(required = false) String requestId) {
+        liveProgressService.start(requestId, "🔍 Loading PC specs & conversation memory...");
+        LiveProgressContext.setRequestId(requestId);
+        try {
+            PcSpecs specs = pcSpecService.getLocalPcSpecs();
+            liveProgressService.addStep(requestId, "🧠 Thinking & running hardware/software @Tools...");
+            ChatResponse response = aiOrchestrator.chat(request.sessionId(), specs, request.message());
+            return ResponseEntity.ok(response);
+        } finally {
+            LiveProgressContext.clear();
+            liveProgressService.clear(requestId);
+        }
+    }
+
+    @GetMapping("/progress")
+    public ResponseEntity<Map<String, Object>> getProgress(@RequestParam String requestId) {
+        return ResponseEntity.ok(Map.of("steps", liveProgressService.getSteps(requestId)));
     }
 
     @DeleteMapping("/chat/{sessionId}")

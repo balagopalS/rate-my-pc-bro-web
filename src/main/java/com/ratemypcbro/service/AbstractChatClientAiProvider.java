@@ -1,5 +1,6 @@
 package com.ratemypcbro.service;
 
+import com.ratemypcbro.context.LiveProgressContext;
 import com.ratemypcbro.dto.ChatResponse;
 import com.ratemypcbro.dto.GeneralVerdict;
 import com.ratemypcbro.dto.PcSpecs;
@@ -9,25 +10,26 @@ import com.ratemypcbro.service.tools.GeneralHardwareTools;
 import com.ratemypcbro.service.tools.SoftwareAnalysisTools;
 import com.ratemypcbro.service.tools.ToolTraceSupport;
 import com.ratemypcbro.service.tools.WebSearchFallbackTools;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.converter.BeanOutputConverter;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Shared {@link AiProvider} implementation backed by a Spring AI {@link ChatClient}.
  * Scopes {@code @Tool} suites per verdict type and collects execution traces via {@code ToolContext}.
  */
 @Slf4j
-@RequiredArgsConstructor
 public abstract class AbstractChatClientAiProvider implements AiProvider {
 
-    private final ChatClient chatClient;
+    private final AtomicReference<ChatClient> chatClientRef;
     private final ChatMemory chatMemory;
     private final InstructionService instructionService;
     private final GeneralHardwareTools generalHardwareTools;
@@ -36,23 +38,52 @@ public abstract class AbstractChatClientAiProvider implements AiProvider {
     private final String providerLabel;
     private final String healthPrompt;
 
+    protected AbstractChatClientAiProvider(
+            ChatClient chatClient,
+            ChatMemory chatMemory,
+            InstructionService instructionService,
+            GeneralHardwareTools generalHardwareTools,
+            SoftwareAnalysisTools softwareAnalysisTools,
+            WebSearchFallbackTools webSearchFallbackTools,
+            String providerLabel,
+            String healthPrompt) {
+        this.chatClientRef = new AtomicReference<>(chatClient);
+        this.chatMemory = chatMemory;
+        this.instructionService = instructionService;
+        this.generalHardwareTools = generalHardwareTools;
+        this.softwareAnalysisTools = softwareAnalysisTools;
+        this.webSearchFallbackTools = webSearchFallbackTools;
+        this.providerLabel = providerLabel;
+        this.healthPrompt = healthPrompt;
+    }
+
+    protected void updateChatClient(ChatClient newClient) {
+        this.chatClientRef.set(newClient);
+    }
+
+    protected ChatClient getChatClient() {
+        return this.chatClientRef.get();
+    }
+
     @Override
     public GeneralVerdict getGeneralVerdict(PcSpecs specs, String groundingContext) {
         String systemInstructions = instructionService.getGeneralVerdictSystemInstructions();
         String userPrompt = instructionService.buildGeneralVerdictUserPrompt(specs, groundingContext);
         List<ToolCallTrace> traces = new ArrayList<>();
+        BeanOutputConverter<GeneralVerdict> converter = new BeanOutputConverter<>(GeneralVerdict.class);
 
         log.info("[{}] Sending General Verdict prompt...", providerLabel);
         log.debug("[{}] General Prompt:\n{}", providerLabel, userPrompt);
 
-        GeneralVerdict verdict = chatClient.prompt()
-                .system(systemInstructions)
+        String raw = getChatClient().prompt()
+                .system(systemInstructions + "\n\n" + converter.getFormat())
                 .user(userPrompt)
                 .tools(generalHardwareTools, webSearchFallbackTools)
-                .toolContext(Map.of(ToolTraceSupport.TRACE_CONTEXT_KEY, traces))
+                .toolContext(buildToolContext(traces))
                 .call()
-                .entity(GeneralVerdict.class);
+                .content();
 
+        GeneralVerdict verdict = parseWithFallback(raw, converter);
         if (verdict != null && !traces.isEmpty()) {
             verdict.setToolCallTrace(List.copyOf(traces));
         }
@@ -69,18 +100,20 @@ public abstract class AbstractChatClientAiProvider implements AiProvider {
         String systemInstructions = instructionService.getSoftwareVerdictSystemInstructions();
         String userPrompt = instructionService.buildSoftwareVerdictUserPrompt(specs, type, name, notes, groundingContext);
         List<ToolCallTrace> traces = new ArrayList<>();
+        BeanOutputConverter<SoftwareVerdict> converter = new BeanOutputConverter<>(SoftwareVerdict.class);
 
         log.info("[{}] Sending Software Verdict prompt for [{}: {}]...", providerLabel, type, name);
         log.debug("[{}] Software Prompt:\n{}", providerLabel, userPrompt);
 
-        SoftwareVerdict verdict = chatClient.prompt()
-                .system(systemInstructions)
+        String raw = getChatClient().prompt()
+                .system(systemInstructions + "\n\n" + converter.getFormat())
                 .user(userPrompt)
                 .tools(softwareAnalysisTools, webSearchFallbackTools)
-                .toolContext(Map.of(ToolTraceSupport.TRACE_CONTEXT_KEY, traces))
+                .toolContext(buildToolContext(traces))
                 .call()
-                .entity(SoftwareVerdict.class);
+                .content();
 
+        SoftwareVerdict verdict = parseWithFallback(raw, converter);
         if (verdict != null && !traces.isEmpty()) {
             verdict.setToolCallTrace(List.copyOf(traces));
         }
@@ -100,17 +133,45 @@ public abstract class AbstractChatClientAiProvider implements AiProvider {
 
         log.info("[{}] Sending multi-turn chat message for session [{}]...", providerLabel, sessionId);
 
-        String reply = chatClient.prompt()
+        String reply = getChatClient().prompt()
                 .system(systemPrompt)
                 .user(userMessage)
                 .advisors(MessageChatMemoryAdvisor.builder(chatMemory).build())
                 .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, sessionId))
                 .tools(generalHardwareTools, softwareAnalysisTools, webSearchFallbackTools)
-                .toolContext(Map.of(ToolTraceSupport.TRACE_CONTEXT_KEY, traces))
+                .toolContext(buildToolContext(traces))
                 .call()
                 .content();
 
         return new ChatResponse(sessionId, reply, traces.isEmpty() ? null : List.copyOf(traces));
+    }
+
+    private Map<String, Object> buildToolContext(List<ToolCallTrace> traces) {
+        Map<String, Object> context = new HashMap<>();
+        context.put(ToolTraceSupport.TRACE_CONTEXT_KEY, traces);
+        String progressId = LiveProgressContext.getRequestId();
+        if (progressId != null && !progressId.isBlank()) {
+            context.put(ToolTraceSupport.PROGRESS_ID_CONTEXT_KEY, progressId);
+        }
+        return context;
+    }
+
+    private <T> T parseWithFallback(String raw, BeanOutputConverter<T> converter) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalStateException("Empty LLM response");
+        }
+        try {
+            return converter.convert(raw);
+        } catch (Exception firstError) {
+            int start = raw.indexOf('{');
+            int end = raw.lastIndexOf('}');
+            if (start >= 0 && end > start) {
+                String extracted = raw.substring(start, end + 1);
+                log.warn("[{}] Stripped non-JSON preamble/fence before parsing structured verdict.", providerLabel);
+                return converter.convert(extracted);
+            }
+            throw firstError;
+        }
     }
 
     private String buildChatSystemPrompt(PcSpecs specs) {
@@ -138,7 +199,7 @@ public abstract class AbstractChatClientAiProvider implements AiProvider {
     @Override
     public String testAi() {
         log.info("[{}] Executing ping health check...", providerLabel);
-        return chatClient.prompt(healthPrompt)
+        return getChatClient().prompt(healthPrompt)
                 .call()
                 .content();
     }

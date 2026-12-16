@@ -11,7 +11,7 @@ spring:
           num-predict: 2048
     openai:
       base-url: https://openrouter.ai/api
-      api-key: ${OPENROUTER_API_KEY}
+      api-key: ${OPENROUTER_API_KEY:not-configured}
       chat:
         options:
           model: deepseek/deepseek-v4-flash

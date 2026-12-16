@@ -33,7 +33,15 @@ public class WebScraper {
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36";
 
     @Value("${tavily.api-key:}")
-    private String tavilyApiKey;
+    private volatile String tavilyApiKey;
+
+    public void setTavilyApiKey(String tavilyApiKey) {
+        this.tavilyApiKey = tavilyApiKey != null ? tavilyApiKey.trim() : "";
+    }
+
+    public boolean isTavilyConfigured() {
+        return tavilyApiKey != null && !tavilyApiKey.isBlank();
+    }
 
     private static final int MAX_CACHE_ENTRIES = 256;
     private static final Duration CACHE_TTL = Duration.ofHours(1);
